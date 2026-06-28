@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -35,50 +36,66 @@ static constexpr uint32_t REPORTED_TUNER_TYPE = 5;
 static constexpr uint32_t REPORTED_GAIN_COUNT = 29;
 
 static constexpr size_t IQ_BLOCK_SAMPLES = 65536;
+static constexpr double DEFAULT_EXPORT_SAMPLE_RATE = 250000.0;
 
 class RtlTcpSinkModule : public ModuleManager::Instance {
 public:
     RtlTcpSinkModule(std::string name) {
         this->name = name;
+        exportVfoName = name + "_export";
 
         writeBuffer = new uint8_t[IQ_BLOCK_SAMPLES * 2];
 
         config.acquire();
         bool created = false;
+        json& inst = config.conf[name];
         if (!config.conf.contains(name)) {
-            config.conf[name]["host"] = "0.0.0.0";
-            config.conf[name]["port"] = 1234;
-            config.conf[name]["listening"] = false;
+            inst = json::object();
+            created = true;
+        }
+        if (!inst.contains("host")) {
+            inst["host"] = "0.0.0.0";
+            created = true;
+        }
+        if (!inst.contains("port")) {
+            inst["port"] = 1234;
+            created = true;
+        }
+        if (!inst.contains("listening")) {
+            inst["listening"] = false;
+            created = true;
+        }
+        if (!inst.contains("sampleRate")) {
+            inst["sampleRate"] = DEFAULT_EXPORT_SAMPLE_RATE;
             created = true;
         }
 
-        std::string host = config.conf[name]["host"];
+        std::string host = inst["host"];
         strncpy(hostname, host.c_str(), sizeof(hostname) - 1);
         hostname[sizeof(hostname) - 1] = '\0';
-        port = config.conf[name]["port"];
-        bool startNow = config.conf[name]["listening"];
+        port = inst["port"];
+        exportSampleRate = inst["sampleRate"];
+        autoListen = inst["listening"];
         config.release(created);
 
-        iqStream = new dsp::stream<dsp::complex_t>();
-        packer.init(iqStream, IQ_BLOCK_SAMPLES);
-        iqSink.init(&packer.out, iqHandler, this);
+        if (exportSampleRate <= 0.0) {
+            exportSampleRate = DEFAULT_EXPORT_SAMPLE_RATE;
+        }
 
         gui::menu.registerEntry(name, menuHandler, this, this);
-
-        if (startNow) {
-            startServer();
-        }
     }
 
     ~RtlTcpSinkModule() {
         stopServer();
-        stopStreaming();
         gui::menu.removeEntry(name);
         delete[] writeBuffer;
-        delete iqStream;
     }
 
-    void postInit() {}
+    void postInit() {
+        if (autoListen && enabled) {
+            startServer();
+        }
+    }
 
     void enable() {
         enabled = true;
@@ -145,9 +162,96 @@ private:
         }
 
         if (listening || _this->clientConnected.load()) {
-            ImGui::Text("Sample rate: %.0f Hz", sigpath::iqFrontEnd.getSampleRate());
-            ImGui::Text("Center freq: %.0f Hz", gui::waterfall.getCenterFrequency());
+            ImGui::Text("Capture rate: %.0f Hz", sigpath::iqFrontEnd.getSampleRate());
+            ImGui::Text("Capture center: %.0f Hz", gui::waterfall.getCenterFrequency());
+            ImGui::Text("Export rate: %.0f Hz", _this->exportSampleRate);
+            ImGui::Text("Export center: %.0f Hz", _this->exportFrequency);
         }
+    }
+
+    bool isFrequencyInRange(double freq) const {
+        double center = gui::waterfall.getCenterFrequency();
+        double captureBw = sigpath::iqFrontEnd.getSampleRate();
+        if (captureBw <= 0.0 || exportSampleRate <= 0.0) {
+            return false;
+        }
+        double halfExport = exportSampleRate / 2.0;
+        double captureLow = center - (captureBw / 2.0);
+        double captureHigh = center + (captureBw / 2.0);
+        return (freq - halfExport) >= captureLow && (freq + halfExport) <= captureHigh;
+    }
+
+    void updateExportOffset(double offset) {
+        if (exportVfo) {
+            exportVfo->setOffset(offset);
+        }
+    }
+
+    void setExportFrequency(double freq) {
+        exportFrequency = freq;
+
+        if (!isFrequencyInRange(freq)) {
+            tuner::iqTuning(freq);
+            updateExportOffset(0.0);
+            flog::info("RTL-TCP sink: tuned receiver to {} Hz", freq);
+            return;
+        }
+
+        double center = gui::waterfall.getCenterFrequency();
+        updateExportOffset(freq - center);
+        flog::info("RTL-TCP sink: export center {:.0f} Hz (offset {:.0f} Hz from capture center)", freq, freq - center);
+    }
+
+    void setExportSampleRate(double sampleRate) {
+        if (sampleRate <= 0.0) {
+            return;
+        }
+
+        double captureBw = sigpath::iqFrontEnd.getSampleRate();
+        if (captureBw > 0.0 && sampleRate > captureBw) {
+            sampleRate = captureBw;
+            flog::warn("RTL-TCP sink: clamped export sample rate to capture bandwidth ({:.0f} Hz)", sampleRate);
+        }
+
+        exportSampleRate = sampleRate;
+
+        config.acquire();
+        config.conf[name]["sampleRate"] = exportSampleRate;
+        config.release(true);
+
+        if (exportVfo) {
+            exportVfo->setOutSamplerate(exportSampleRate, exportSampleRate);
+        }
+
+        // A wider export band may no longer fit inside the current capture.
+        setExportFrequency(exportFrequency);
+        flog::info("RTL-TCP sink: export sample rate set to {:.0f} Hz", exportSampleRate);
+    }
+
+    void createExportVfo() {
+        if (exportVfo) {
+            return;
+        }
+
+        if (exportSampleRate <= 0.0) {
+            exportSampleRate = DEFAULT_EXPORT_SAMPLE_RATE;
+        }
+
+        exportVfo = sigpath::iqFrontEnd.addVFO(exportVfoName, exportSampleRate, exportSampleRate, 0.0);
+        if (!exportVfo) {
+            throw std::runtime_error("could not create export VFO");
+        }
+
+        setExportSampleRate(exportSampleRate);
+    }
+
+    void destroyExportVfo() {
+        if (!exportVfo) {
+            return;
+        }
+
+        sigpath::iqFrontEnd.removeVFO(exportVfoName);
+        exportVfo = nullptr;
     }
 
     void startServer() {
@@ -192,7 +296,18 @@ private:
             return;
         }
 
-        sigpath::iqFrontEnd.bindIQStream(iqStream);
+        exportFrequency = gui::waterfall.getCenterFrequency();
+
+        try {
+            createExportVfo();
+        }
+        catch (const std::exception& e) {
+            flog::error("RTL-TCP sink: could not start streaming: {}", e.what());
+            return;
+        }
+
+        packer.init(&exportVfo->out, IQ_BLOCK_SAMPLES);
+        iqSink.init(&packer.out, iqHandler, this);
         packer.start();
         iqSink.start();
         streaming = true;
@@ -205,7 +320,7 @@ private:
 
         iqSink.stop();
         packer.stop();
-        sigpath::iqFrontEnd.unbindIQStream(iqStream);
+        destroyExportVfo();
         streaming = false;
     }
 
@@ -275,12 +390,10 @@ private:
     void commandHandler(uint8_t cmd, uint32_t arg) {
         switch (cmd) {
         case 0x01: // SET_FREQUENCY
-            tuner::iqTuning((double)arg);
-            flog::info("RTL-TCP sink: set frequency to {} Hz", arg);
+            setExportFrequency((double)arg);
             break;
         case 0x02: // SET_SAMPLE_RATE
-            core::setInputSampleRate((double)arg);
-            flog::info("RTL-TCP sink: set sample rate to {} Hz", arg);
+            setExportSampleRate((double)arg);
             break;
         case 0x03: // SET_GAIN_MODE
         case 0x04: // SET_GAIN
@@ -324,7 +437,9 @@ private:
     }
 
     std::string name;
+    std::string exportVfoName;
     bool enabled = true;
+    bool autoListen = false;
 
     char hostname[1024] = "0.0.0.0";
     int port = 1234;
@@ -337,7 +452,10 @@ private:
     std::mutex clientMtx;
     std::atomic<bool> clientConnected{false};
 
-    dsp::stream<dsp::complex_t>* iqStream = nullptr;
+    dsp::channel::RxVFO* exportVfo = nullptr;
+    double exportSampleRate = DEFAULT_EXPORT_SAMPLE_RATE;
+    double exportFrequency = 0.0;
+
     dsp::buffer::Packer<dsp::complex_t> packer;
     dsp::sink::Handler<dsp::complex_t> iqSink;
     bool streaming = false;
@@ -350,11 +468,11 @@ MOD_EXPORT void _INIT_() {
     config.enableAutoSave();
 }
 
-MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
+MOD_EXPORT void* _CREATE_INSTANCE_(std::string name) {
     return new RtlTcpSinkModule(name);
 }
 
-MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance* instance) {
+MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
     delete (RtlTcpSinkModule*)instance;
 }
 
