@@ -121,6 +121,10 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["fftSmoothingSpeed"] = 100;
     defConfig["snrSmoothing"] = false;
     defConfig["snrSmoothingSpeed"] = 20;
+    defConfig["noiseFloorEnabled"] = true;
+    defConfig["noiseFloorHistory"] = 16;
+    defConfig["noiseFloorPercentile"] = 25;
+    defConfig["noiseFloorSmoothingSpeed"] = 30;
     defConfig["fastFFT"] = false;
     defConfig["fftHeight"] = 300;
     defConfig["fftRate"] = 20;

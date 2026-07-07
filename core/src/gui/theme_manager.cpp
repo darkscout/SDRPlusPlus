@@ -158,6 +158,12 @@ bool ThemeManager::applyTheme(std::string name) {
             continue;
         }
 
+        if (param == "NoiseFloorColor") {
+            decodeRGBA(val, ret);
+            noiseFloorColor = ImVec4((float)ret[0] / 255.0f, (float)ret[1] / 255.0f, (float)ret[2] / 255.0f, (float)ret[3] / 255.0f);
+            continue;
+        }
+
         // If param is a color, check that it's a valid RGBA hex value
         if (IMGUI_COL_IDS.find(param) != IMGUI_COL_IDS.end()) {
             decodeRGBA(val, ret);

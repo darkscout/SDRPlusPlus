@@ -105,6 +105,7 @@ namespace ImGui {
         lastWidgetSize.y = 0;
         latestFFT = new float[dataWidth];
         latestFFTHold = new float[dataWidth];
+        allocateNoiseFloorBuffers();
         waterfallFb = new uint32_t[1];
 
         viewBandwidth = 1.0;
@@ -182,6 +183,19 @@ namespace ImGui {
                 bPos = std::clamp<double>(bPos, fftAreaMin.y + 1, fftAreaMax.y);
                 window->DrawList->AddLine(ImVec2(fftAreaMin.x + i - 1, roundf(aPos)),
                                           ImVec2(fftAreaMin.x + i, roundf(bPos)), traceHold, 1.0);
+            }
+        }
+
+        // Noise floor
+        if (noiseFloorEnabled && noiseFloor != NULL && fftLines != 0) {
+            ImU32 noiseFloorColor = ImGui::ColorConvertFloat4ToU32(gui::themeManager.noiseFloorColor);
+            for (int i = 1; i < dataWidth; i++) {
+                double aPos = fftAreaMax.y - ((noiseFloor[i - 1] - fftMin) * scaleFactor);
+                double bPos = fftAreaMax.y - ((noiseFloor[i] - fftMin) * scaleFactor);
+                aPos = std::clamp<double>(aPos, fftAreaMin.y + 1, fftAreaMax.y);
+                bPos = std::clamp<double>(bPos, fftAreaMin.y + 1, fftAreaMax.y);
+                window->DrawList->AddLine(ImVec2(fftAreaMin.x + i - 1, roundf(aPos)),
+                                          ImVec2(fftAreaMin.x + i, roundf(bPos)), noiseFloorColor, 1.5f);
             }
         }
 
@@ -768,6 +782,8 @@ namespace ImGui {
         }
         latestFFTHold = new float[dataWidth];
 
+        allocateNoiseFloorBuffers();
+
         // Reallocate smoothing buffer
         if (fftSmoothing) {
             if (smoothingBuf) { delete[] smoothingBuf; }
@@ -938,7 +954,85 @@ namespace ImGui {
             }
         }
 
+        updateNoiseFloor();
+
         buf_mtx.unlock();
+    }
+
+    void WaterFall::allocateNoiseFloorBuffers() {
+        if (noiseFloorHistory != NULL) {
+            delete[] noiseFloorHistory;
+        }
+        if (noiseFloor != NULL) {
+            delete[] noiseFloor;
+        }
+        if (noiseFloorSmoothed != NULL) {
+            delete[] noiseFloorSmoothed;
+        }
+
+        noiseFloorHistory = new float[noiseFloorHistoryLen * dataWidth];
+        noiseFloor = new float[dataWidth];
+        noiseFloorSmoothed = new float[dataWidth];
+        resetNoiseFloorBuffers();
+    }
+
+    void WaterFall::resetNoiseFloorBuffers() {
+        noiseFloorHistFill = 0;
+        noiseFloorHistPos = 0;
+        if (noiseFloorHistory) {
+            memset(noiseFloorHistory, 0, noiseFloorHistoryLen * dataWidth * sizeof(float));
+        }
+        for (int i = 0; i < dataWidth; i++) {
+            if (noiseFloor) { noiseFloor[i] = -1000.0f; }
+            if (noiseFloorSmoothed) { noiseFloorSmoothed[i] = -1000.0f; }
+        }
+    }
+
+    void WaterFall::updateNoiseFloor() {
+        if (!noiseFloorEnabled || latestFFT == NULL || noiseFloor == NULL || noiseFloorHistory == NULL || fftLines == 0) {
+            return;
+        }
+
+        memcpy(&noiseFloorHistory[noiseFloorHistPos * dataWidth], latestFFT, dataWidth * sizeof(float));
+        noiseFloorHistPos = (noiseFloorHistPos + 1) % noiseFloorHistoryLen;
+        if (noiseFloorHistFill < noiseFloorHistoryLen) {
+            noiseFloorHistFill++;
+        }
+
+        int percentileIdx = 0;
+        if (noiseFloorHistFill > 1) {
+            percentileIdx = ((noiseFloorPercentile * (noiseFloorHistFill - 1)) + 50) / 100;
+            percentileIdx = std::clamp(percentileIdx, 0, noiseFloorHistFill - 1);
+        }
+
+        float samples[NOISE_FLOOR_HISTORY_MAX];
+        float spatial[5];
+        for (int i = 0; i < dataWidth; i++) {
+            for (int h = 0; h < noiseFloorHistFill; h++) {
+                int row = (noiseFloorHistPos - noiseFloorHistFill + h + noiseFloorHistoryLen) % noiseFloorHistoryLen;
+                samples[h] = noiseFloorHistory[row * dataWidth + i];
+            }
+            std::nth_element(samples, samples + percentileIdx, samples + noiseFloorHistFill);
+            noiseFloorSmoothed[i] = samples[percentileIdx];
+        }
+
+        for (int i = 0; i < dataWidth; i++) {
+            int count = 0;
+            for (int j = i - 2; j <= i + 2; j++) {
+                if (j >= 0 && j < dataWidth) {
+                    spatial[count++] = noiseFloorSmoothed[j];
+                }
+            }
+            std::nth_element(spatial, spatial + (count / 2), spatial + count);
+            float median = spatial[count / 2];
+
+            if (noiseFloorHistFill <= 1 || noiseFloor[i] < -900.0f) {
+                noiseFloor[i] = median;
+            }
+            else {
+                noiseFloor[i] = (noiseFloorSmoothingAlpha * median) + (noiseFloorSmoothingBeta * noiseFloor[i]);
+            }
+        }
     }
 
     void WaterFall::updatePallette(float colors[][3], int colorCount) {
@@ -1214,6 +1308,70 @@ namespace ImGui {
 
     void WaterFall::releaseLatestFFT() {
         latestFFTMtx.unlock();
+    }
+
+    void WaterFall::setNoiseFloorEnabled(bool enabled) {
+        noiseFloorEnabled = enabled;
+        if (!enabled) {
+            resetNoiseFloorBuffers();
+        }
+    }
+
+    bool WaterFall::getNoiseFloorEnabled() {
+        return noiseFloorEnabled;
+    }
+
+    void WaterFall::setNoiseFloorHistory(int history) {
+        history = std::clamp(history, 4, NOISE_FLOOR_HISTORY_MAX);
+        if (history == noiseFloorHistoryLen) {
+            return;
+        }
+        noiseFloorHistoryLen = history;
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        allocateNoiseFloorBuffers();
+    }
+
+    int WaterFall::getNoiseFloorHistory() {
+        return noiseFloorHistoryLen;
+    }
+
+    void WaterFall::setNoiseFloorPercentile(int percentile) {
+        noiseFloorPercentile = std::clamp(percentile, 5, 50);
+    }
+
+    int WaterFall::getNoiseFloorPercentile() {
+        return noiseFloorPercentile;
+    }
+
+    void WaterFall::setNoiseFloorSmoothingSpeed(float speed) {
+        noiseFloorSmoothingAlpha = speed;
+        noiseFloorSmoothingBeta = 1.0f - speed;
+    }
+
+    float* WaterFall::acquireNoiseFloor(int& width) {
+        latestFFTMtx.lock();
+        if (!noiseFloor || !noiseFloorEnabled) {
+            latestFFTMtx.unlock();
+            return NULL;
+        }
+        width = dataWidth;
+        return noiseFloor;
+    }
+
+    void WaterFall::releaseNoiseFloor() {
+        latestFFTMtx.unlock();
+    }
+
+    float WaterFall::getNoiseFloorAtFreq(double freq) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        if (!noiseFloor || !noiseFloorEnabled || dataWidth <= 0) {
+            return -INFINITY;
+        }
+
+        double wfCenter = viewOffset + centerFreq;
+        double wfStart = wfCenter - (viewBandwidth / 2.0);
+        int id = std::clamp<int>((int)(((freq - wfStart) * (double)dataWidth) / viewBandwidth), 0, dataWidth - 1);
+        return noiseFloor[id];
     }
 
     void WaterfallVFO::setOffset(double offset) {

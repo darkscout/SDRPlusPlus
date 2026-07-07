@@ -28,6 +28,10 @@ namespace displaymenu {
     int fftSmoothingSpeed = 100;
     bool snrSmoothing = false;
     int snrSmoothingSpeed = 20;
+    bool noiseFloorEnabled = true;
+    int noiseFloorHistory = 16;
+    int noiseFloorPercentile = 25;
+    int noiseFloorSmoothingSpeed = 30;
 
     OptionList<int, int> fftSizes;
     OptionList<float, float> uiScales;
@@ -42,6 +46,7 @@ namespace displaymenu {
         gui::waterfall.setFFTHoldSpeed((float)fftHoldSpeed / ((float)fftRate * 10.0f));
         gui::waterfall.setFFTSmoothingSpeed(std::min<float>((float)fftSmoothingSpeed / (float)(fftRate * 10.0f), 1.0f));
         gui::waterfall.setSNRSmoothingSpeed(std::min<float>((float)snrSmoothingSpeed / (float)(fftRate * 10.0f), 1.0f));
+        gui::waterfall.setNoiseFloorSmoothingSpeed(std::min<float>((float)noiseFloorSmoothingSpeed / (float)(fftRate * 10.0f), 1.0f));
     }
 
     void init() {
@@ -102,6 +107,13 @@ namespace displaymenu {
         snrSmoothing = core::configManager.conf["snrSmoothing"];
         snrSmoothingSpeed = core::configManager.conf["snrSmoothingSpeed"];
         gui::waterfall.setSNRSmoothing(snrSmoothing);
+        noiseFloorEnabled = core::configManager.conf["noiseFloorEnabled"];
+        noiseFloorHistory = core::configManager.conf["noiseFloorHistory"];
+        noiseFloorPercentile = core::configManager.conf["noiseFloorPercentile"];
+        noiseFloorSmoothingSpeed = core::configManager.conf["noiseFloorSmoothingSpeed"];
+        gui::waterfall.setNoiseFloorEnabled(noiseFloorEnabled);
+        gui::waterfall.setNoiseFloorHistory(noiseFloorHistory);
+        gui::waterfall.setNoiseFloorPercentile(noiseFloorPercentile);
         updateFFTSpeeds();
 
         // Define and load UI scales
@@ -189,6 +201,43 @@ namespace displaymenu {
             updateFFTSpeeds();
             core::configManager.acquire();
             core::configManager.conf["snrSmoothingSpeed"] = snrSmoothingSpeed;
+            core::configManager.release(true);
+        }
+
+        if (ImGui::Checkbox("Noise Floor##_sdrpp", &noiseFloorEnabled)) {
+            gui::waterfall.setNoiseFloorEnabled(noiseFloorEnabled);
+            core::configManager.acquire();
+            core::configManager.conf["noiseFloorEnabled"] = noiseFloorEnabled;
+            core::configManager.release(true);
+        }
+
+        ImGui::LeftLabel("Noise Floor History");
+        ImGui::FillWidth();
+        if (ImGui::InputInt("##sdrpp_noise_floor_history", &noiseFloorHistory)) {
+            noiseFloorHistory = std::clamp(noiseFloorHistory, 4, 64);
+            gui::waterfall.setNoiseFloorHistory(noiseFloorHistory);
+            core::configManager.acquire();
+            core::configManager.conf["noiseFloorHistory"] = noiseFloorHistory;
+            core::configManager.release(true);
+        }
+
+        ImGui::LeftLabel("Noise Floor Percentile");
+        ImGui::FillWidth();
+        if (ImGui::InputInt("##sdrpp_noise_floor_percentile", &noiseFloorPercentile)) {
+            noiseFloorPercentile = std::clamp(noiseFloorPercentile, 5, 50);
+            gui::waterfall.setNoiseFloorPercentile(noiseFloorPercentile);
+            core::configManager.acquire();
+            core::configManager.conf["noiseFloorPercentile"] = noiseFloorPercentile;
+            core::configManager.release(true);
+        }
+
+        ImGui::LeftLabel("Noise Floor Smoothing");
+        ImGui::FillWidth();
+        if (ImGui::InputInt("##sdrpp_noise_floor_smoothing_speed", &noiseFloorSmoothingSpeed)) {
+            noiseFloorSmoothingSpeed = std::max<int>(noiseFloorSmoothingSpeed, 1);
+            updateFFTSpeeds();
+            core::configManager.acquire();
+            core::configManager.conf["noiseFloorSmoothingSpeed"] = noiseFloorSmoothingSpeed;
             core::configManager.release(true);
         }
 

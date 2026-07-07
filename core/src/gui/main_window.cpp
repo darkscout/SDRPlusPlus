@@ -27,10 +27,12 @@
 #include <gui/colormaps.h>
 #include <gui/widgets/snr_meter.h>
 #include <gui/tuner.h>
+#include <gui/waterfall_com.h>
 
 void MainWindow::init() {
     LoadingScreen::show("Initializing UI");
     gui::waterfall.init();
+    waterfallComInit();
     gui::waterfall.setRawFFTSize(fftSize);
 
     credits::init();
