@@ -148,8 +148,24 @@ namespace ImGui {
         void setSNRSmoothing(bool enabled);
         void setSNRSmoothingSpeed(float speed);
 
+        void setNoiseFloorEnabled(bool enabled);
+        bool getNoiseFloorEnabled();
+
+        void setNoiseFloorHistory(int history);
+        int getNoiseFloorHistory();
+
+        void setNoiseFloorPercentile(int percentile);
+        int getNoiseFloorPercentile();
+
+        void setNoiseFloorSmoothingSpeed(float speed);
+
         float* acquireLatestFFT(int& width);
         void releaseLatestFFT();
+
+        float* acquireNoiseFloor(int& width);
+        void releaseNoiseFloor();
+
+        float getNoiseFloorAtFreq(double freq);
 
         bool centerFreqMoved = false;
         bool vfoFreqChanged = false;
@@ -230,6 +246,9 @@ namespace ImGui {
         void updateWaterfallTexture();
         void updateAllVFOs(bool checkRedrawRequired = false);
         bool calculateVFOSignalInfo(float* fftLine, WaterfallVFO* vfo, float& strength, float& snr);
+        void updateNoiseFloor();
+        void allocateNoiseFloorBuffers();
+        void resetNoiseFloorBuffers();
 
         bool waterfallUpdate = false;
 
@@ -313,6 +332,19 @@ namespace ImGui {
         bool snrSmoothing = false;
         float snrSmoothingAlpha = 0.5;
         float snrSmoothingBeta = 0.5;
+
+        static const int NOISE_FLOOR_HISTORY_MAX = 64;
+
+        bool noiseFloorEnabled = true;
+        int noiseFloorHistoryLen = 16;
+        int noiseFloorPercentile = 25;
+        float noiseFloorSmoothingAlpha = 0.3f;
+        float noiseFloorSmoothingBeta = 0.7f;
+        int noiseFloorHistFill = 0;
+        int noiseFloorHistPos = 0;
+        float* noiseFloorHistory = NULL;
+        float* noiseFloor = NULL;
+        float* noiseFloorSmoothed = NULL;
 
         // UI Select elements
         bool fftResizeSelect = false;

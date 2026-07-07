@@ -10,6 +10,7 @@
     "ChildBg": "#FFFFFF00",
     "DragDropTarget": "#FFFF00E5",
     "FFTHoldColor": "#FFFF00FF",
+    "NoiseFloorColor": "#FF7300FF",
     "FrameBg": "#33353889",
     "FrameBgActive": "#33353889",
     "FrameBgHovered": "#33353889",
